@@ -12,7 +12,12 @@ function createInputHandler(canvas, getCatRect, emit, reportHover) {
 
   canvas.addEventListener('mousemove', (e) => {
     reportHover(inCat(e));
-    if (dragging) { movedDuringDrag = true; emit({ type: 'drag-move', x: e.clientX, y: e.clientY }); }
+    if (dragging) {
+      movedDuringDrag = true;
+      emit({ type: 'drag-move', x: e.clientX, y: e.clientY });
+    } else {
+      emit({ type: 'cursor-move', x: e.clientX, y: e.clientY });
+    }
   });
 
   canvas.addEventListener('mousedown', (e) => {

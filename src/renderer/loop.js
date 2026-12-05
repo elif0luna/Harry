@@ -2,20 +2,31 @@ const { AnimationPlayer } = require('./animation-player.js');
 const { MoodModel } = require('./mood-model.js');
 const { BehaviorController } = require('./behavior-controller.js');
 const { Mover } = require('./mover.js');
-const { AudioManager } = require('./audio-manager.js');
 const { createInputHandler } = require('./input-handler.js');
 const { SPRITES, CLIPS } = require('./sprite-config.js');
-const { makeBrowserAudio } = require('./browser-audio.js');
 const { ipcRenderer } = require('electron');
+
+// Adjust CAT_SIZE (multiples of 32 keep pixel art sharpest: 64, 96, 128, 160)
+const CAT_SIZE = 64;
+const WALK_SPEED = 70;
+const CHASE_SPEED = 200;
 
 const canvas = document.getElementById('stage');
 const ctx = canvas.getContext('2d');
 const debug = document.getElementById('debug');
-// Setting canvas.width/height resets context state, so (re)apply crisp pixel
-// scaling inside resize — otherwise the upscaled sprite would look blurry.
+const bounds = { w: window.innerWidth, h: window.innerHeight };
+
+// Scale canvas backing store by devicePixelRatio and disable smoothing so
+// pixel-art sprites stay crisp on HiDPI / Windows display-scaled screens.
 function resize() {
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
+  const dpr = window.devicePixelRatio || 1;
+  bounds.w = window.innerWidth;
+  bounds.h = window.innerHeight;
+  canvas.width = Math.floor(bounds.w * dpr);
+  canvas.height = Math.floor(bounds.h * dpr);
+  canvas.style.width = `${bounds.w}px`;
+  canvas.style.height = `${bounds.h}px`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = false;
 }
 resize(); window.addEventListener('resize', resize);
@@ -26,16 +37,24 @@ for (const [key, s] of Object.entries(SPRITES.sheets)) {
   const img = new Image(); img.src = s.src; images[key] = img;
 }
 
-const bounds = { w: window.innerWidth, h: window.innerHeight };
-const footprint = { w: 64, h: 64 };
+const footprint = { w: CAT_SIZE, h: CAT_SIZE };
 const mood = new MoodModel();
 const behavior = new BehaviorController({ rng: Math.random });
 const player = new AnimationPlayer(CLIPS);
-const mover = new Mover({ x: bounds.w / 2, y: bounds.h - 80, speed: 70, bounds, footprint });
-const audio = new AudioManager({ player: makeBrowserAudio(0.7), cooldownMs: 5000 });
+const mover = new Mover({ x: bounds.w / 2, y: bounds.h - CAT_SIZE - 16, speed: WALK_SPEED, bounds, footprint });
 
 let lastState = behavior.update('content', null, 0);
 player.play(lastState.anim);
+
+// Smooth crossfade state between animations
+let prevAnim = null;
+let prevFrame = 0;
+let prevFacing = mover.facing;
+let transitionAlpha = 1;
+const TRANSITION_DURATION = 0.18;
+
+// Cursor tracking for chase behavior
+const cursor = { x: 0, y: 0, prevX: null, prevY: null, activity: 0, idleTime: 0 };
 
 // Input
 const inputQueue = [];
@@ -43,17 +62,31 @@ const getCatRect = () => ({ x: mover.x, y: mover.y, w: footprint.w, h: footprint
 createInputHandler(
   canvas,
   getCatRect,
-  (ev) => inputQueue.push(ev),
+  (ev) => {
+    if (ev.type === 'cursor-move') {
+      if (cursor.prevX !== null) {
+        const step = Math.hypot(ev.x - cursor.prevX, ev.y - cursor.prevY);
+        const cx = mover.x + footprint.w / 2;
+        const cy = mover.y + footprint.h / 2;
+        if (Math.hypot(ev.x - cx, ev.y - cy) <= 280) {
+          cursor.activity = Math.min(800, cursor.activity + step);
+          cursor.idleTime = 0;
+        }
+      }
+      cursor.prevX = ev.x;
+      cursor.prevY = ev.y;
+      cursor.x = ev.x;
+      cursor.y = ev.y;
+      return;
+    }
+    inputQueue.push(ev);
+  },
   (over) => ipcRenderer.send('cat:hover', over)
 );
 
-// Tray actions + mute from the main process
+// Tray actions from the main process
 ipcRenderer.on('cat:action', (_e, action) => inputQueue.push({ type: action }));
-ipcRenderer.on('cat:mute', (_e, m) => audio.setMuted(m));
 
-const particles = []; // floating emoji effects (hearts, food, zzz)
-let zzzTimer = 0;
-let decisionTimer = 0;
 let prev = performance.now();
 
 function frame(now) {
@@ -61,114 +94,106 @@ function frame(now) {
   prev = now;
   const clock = new Date();
 
-  // drain one input per frame (priority over autonomous decisions)
-  const input = inputQueue.shift() || null;
+  cursor.idleTime += dt;
+  cursor.activity = Math.max(0, cursor.activity - 120 * dt);
+
+  // Drain one queued input per frame, or synthesize cursor chase transitions
+  let input = inputQueue.shift() || null;
   if (input) {
     if (input.type === 'drag-move') { mover.x = input.x - footprint.w / 2; mover.y = input.y - footprint.h / 2; }
-    if (input.type === 'pet') { mood.pet(); spawnHearts(); }
-    if (input.type === 'feed') { mood.feed(); spawnFood(); }
+    if (input.type === 'pet' && lastState.name === 'ASK') mood.pet(), mood.feed();
+    if (input.type === 'feed') mood.feed();
     if (input.type === 'play') mood.play();
     if (input.type === 'sleep') mood.energy = Math.min(mood.energy, 15);
+  } else if (lastState.name !== 'SLEEP' && lastState.name !== 'DRAGGED') {
+    if (lastState.name !== 'CHASE' && cursor.activity >= 350) {
+      input = { type: 'chase-start' };
+    } else if (lastState.name === 'CHASE' && cursor.idleTime >= 2.0) {
+      input = { type: 'chase-end' };
+    }
   }
 
-  // Decide behavior ~ every 2.5s, or immediately on a forcing input
-  decisionTimer -= dt;
-  const forcing = !!input && ['drag-start', 'drag-end', 'feed', 'play', 'pet', 'sleep'].includes(input.type);
-  if (forcing || decisionTimer <= 0) {
-    const m = mood.dominantMood(clock);
-    lastState = behavior.update(m, forcing ? input : null, dt);
+  const prevStateName = lastState.name;
+  const m = mood.dominantMood(clock);
+  lastState = behavior.update(m, input, dt);
+
+  if (lastState.anim !== player.name) {
+    prevAnim = player.name;
+    prevFrame = player.currentFrame();
+    prevFacing = mover.facing;
+    transitionAlpha = 0;
     player.play(lastState.anim);
-    audio.cue(lastState.sound);
-    // Occasional ambient meow when calm — NOT on every walk. ~4% per decision
-    // (a decision is ~every 2.5s) averages a meow roughly once a minute; the
-    // AudioManager cooldown still prevents any bunching.
-    if (!forcing && (lastState.name === 'WANDER' || lastState.name === 'SIT') && Math.random() < 0.04) {
-      audio.cue('meow');
-    }
-    decisionTimer = 2.5;
-    if (lastState.name === 'WANDER') {
-      const p = mover.randomWanderPoint();
-      mover.setTarget(p.x, p.y);
-    }
+  }
+  if (transitionAlpha < 1) {
+    transitionAlpha = Math.min(1, transitionAlpha + dt / TRANSITION_DURATION);
+  }
+
+  const isWalking = lastState.name === 'WANDER' || lastState.name === 'WAKE_WALK';
+  const wasWalking = prevStateName === 'WANDER' || prevStateName === 'WAKE_WALK';
+  if (isWalking && !wasWalking) {
+    const p = mover.randomWanderPoint();
+    mover.setTarget(p.x, p.y);
   }
 
   // Advance mood with the behavior's activity state
   mood.tick(dt, clock, lastState.moodState);
 
-  // Movement only while wandering
-  if (lastState.name === 'WANDER') mover.update(dt);
+  if (lastState.name === 'CHASE') {
+    mover.speed = CHASE_SPEED;
+    mover.setTarget(cursor.x - footprint.w / 2, cursor.y - footprint.h / 2);
+    mover.update(dt);
+  } else if (isWalking) {
+    mover.speed = WALK_SPEED;
+    mover.update(dt);
+    if (lastState.name === 'WANDER' && mover.arrived()) {
+      const p = mover.randomWanderPoint();
+      mover.setTarget(p.x, p.y);
+    }
+  }
   player.update(dt);
 
-  // Floating Zzz while asleep (every ~1.4s)
-  if (lastState.name === 'SLEEP') {
-    zzzTimer -= dt;
-    if (zzzTimer <= 0) { spawnZzz(); zzzTimer = 1.4; }
-  } else {
-    zzzTimer = 0;
-  }
-
-  render(dt);
+  render();
   debug.textContent = `${lastState.name} | H${mood.hunger | 0} E${mood.energy | 0} J${mood.happiness | 0}`;
   requestAnimationFrame(frame);
 }
 
-// Generic floating-emoji particle. Drifts up and fades out.
-function spawnParticle(char, o = {}) {
-  particles.push({
-    x: mover.x + (o.dx ?? footprint.w / 2),
-    y: mover.y + (o.dy ?? 0),
-    char,
-    vx: o.vx ?? 0,
-    vy: o.vy ?? -30,
-    size: o.size ?? 20,
-    life: o.life ?? 1,
-    maxLife: o.life ?? 1,
-  });
-}
-function spawnHearts() {
-  for (let i = 0; i < 2; i++) {
-    spawnParticle('❤️', { dx: footprint.w / 2 + (Math.random() * 20 - 10), vy: -35, life: 1, size: 18 });
-  }
-}
-function spawnFood() {
-  spawnParticle('🍖', { dx: footprint.w / 2, dy: 6, vy: -24, life: 1.4, size: 24 });
-}
-function spawnZzz() {
-  spawnParticle('💤', { dx: footprint.w * 0.62, dy: 6, vx: 10, vy: -18, life: 1.6, size: 18 });
-}
-
-function render(dt) {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const clip = SPRITES.clips[lastState.anim] || SPRITES.clips.idle;
+function drawClipFrame(animName, frameIdx, facing, drawX, drawY, alpha) {
+  const clip = SPRITES.clips[animName] || SPRITES.clips.idle;
   const sheet = SPRITES.sheets[clip.sheet];
   const img = images[clip.sheet];
-  const f = player.currentFrame();
   if (img && img.complete && img.naturalWidth > 0) {
-    const sx = ((clip.col || 0) + f) * sheet.frameW;
-    const sy = clip.row * sheet.frameH;
+    const coords = clip.coords
+      ? clip.coords[frameIdx % clip.coords.length]
+      : { x: ((clip.col || 0) + frameIdx) * sheet.frameW, y: clip.row * sheet.frameH, w: sheet.frameW, h: sheet.frameH };
+    const flip = sheet.sourceFacing === 'right' ? facing === -1 : facing === 1;
     ctx.save();
-    // Source art faces LEFT, so mirror it when the cat is facing/moving RIGHT.
-    if (mover.facing === 1) {
-      ctx.translate(mover.x + footprint.w, mover.y);
+    ctx.globalAlpha = alpha;
+    if (flip) {
+      ctx.translate(drawX + footprint.w, drawY);
       ctx.scale(-1, 1);
-      ctx.drawImage(img, sx, sy, sheet.frameW, sheet.frameH, 0, 0, footprint.w, footprint.h);
+      ctx.drawImage(img, coords.x, coords.y, coords.w, coords.h, 0, 0, footprint.w, footprint.h);
     } else {
-      ctx.drawImage(img, sx, sy, sheet.frameW, sheet.frameH, mover.x, mover.y, footprint.w, footprint.h);
+      ctx.drawImage(img, coords.x, coords.y, coords.w, coords.h, drawX, drawY, footprint.w, footprint.h);
     }
     ctx.restore();
   } else {
+    ctx.save();
+    ctx.globalAlpha = alpha;
     ctx.fillStyle = 'rgba(255,170,90,.9)';
-    ctx.fillRect(mover.x, mover.y, footprint.w, footprint.h); // fallback block until art loads
+    ctx.fillRect(drawX, drawY, footprint.w, footprint.h); // fallback block until art loads
+    ctx.restore();
   }
-  for (let i = particles.length - 1; i >= 0; i--) {
-    const p = particles[i];
-    p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
-    if (p.life <= 0) { particles.splice(i, 1); continue; }
-    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-    ctx.font = `${p.size}px serif`;
-    ctx.fillText(p.char, p.x, p.y);
-    ctx.globalAlpha = 1;
+}
+
+function render() {
+  ctx.clearRect(0, 0, bounds.w, bounds.h);
+  const drawX = Math.round(mover.x);
+  const drawY = Math.round(mover.y);
+
+  if (transitionAlpha < 1 && prevAnim) {
+    drawClipFrame(prevAnim, prevFrame, prevFacing, drawX, drawY, 1 - transitionAlpha);
   }
+  drawClipFrame(lastState.anim, player.currentFrame(), mover.facing, drawX, drawY, transitionAlpha);
 }
 
 requestAnimationFrame(frame);

@@ -1,24 +1,39 @@
-// Frame metadata for the octopusinkus "Cat Pack" sheet:
-//   assets/cats/Cat_Sprite_Sheet_Black.png  (384x288 = 12 cols x 9 rows of 32x32)
-// Frame counts per row were measured from the sheet. Side-view rows face LEFT in
-// the source art; loop.js mirrors them when the cat moves right.
-// Clip KEYS (idle/walk/run/sit/lick/paw/yarn/sleep) are referenced by other modules.
+const config = require('../../assets/cats/animation_config_12x9_32x32.json');
+
+const pastel = config.animations.sheet_1_pastel;
+
+function makeClip(frames, fps, loop = true) {
+  return {
+    sheet: 'main',
+    frames: frames.length,
+    fps,
+    loop,
+    coords: frames.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h })),
+  };
+}
+
+// Frame metadata for the custom 12x9 32x32 cat sprite sheet (assets/cats/cat.png).
+// Side-view frames face RIGHT in the source art; loop.js mirrors them when facing left.
 const SPRITES = {
   sheets: {
-    main: { src: '../../assets/cats/cat.png', frameW: 32, frameH: 32 },
+    main: {
+      src: '../../assets/cats/cat.png',
+      frameW: config.atlas.frame_width,
+      frameH: config.atlas.frame_height,
+      sourceFacing: 'right',
+    },
   },
   clips: {
-    idle:  { sheet: 'main', row: 0, frames: 9,  fps: 6,  loop: true }, // sit upright (front)
-    sit:   { sheet: 'main', row: 0, frames: 9,  fps: 4,  loop: true }, // reuse sitting, slower
-    lick:  { sheet: 'main', row: 2, frames: 11, fps: 8,  loop: true }, // groom / lick (used for EAT)
-    paw:   { sheet: 'main', row: 3, frames: 6,  fps: 8,  loop: true }, // low crouch (used for BEG)
-    walk:  { sheet: 'main', row: 5, frames: 10, fps: 10, loop: true }, // side walk cycle
-    run:   { sheet: 'main', row: 6, frames: 10, fps: 14, loop: true }, // low fast run
-    yarn:  { sheet: 'main', row: 7, frames: 11, fps: 10, loop: true }, // play with pink yarn ball
-    // sleep: row 4 settles into lying flat; start at col 8 so we loop only the
-    // two calm "lying still" frames (col 0-7 are the sit-down lead-in), slow fps
-    // = gentle breathing, not the row-8 roll/stretch that looked like movement.
-    sleep: { sheet: 'main', row: 4, col: 8, frames: 2, fps: 2, loop: true },
+    idle:    makeClip(pastel.idle_blinking, 5, true),
+    sit:     makeClip(pastel.sitting, 4, true),
+    walk:    makeClip(pastel.walking, 10, true),
+    run:     makeClip(pastel.running, 12, true),
+    sleep:   makeClip(pastel.sleeping, 2, true),
+    jump:    makeClip(pastel.jumping, 8, true),
+    yarn:    makeClip(pastel.playing_paws, 8, true),
+    paw:     makeClip(pastel.playing_paws, 6, true),
+    lick:    makeClip(pastel.stretching, 6, true),
+    stretch: makeClip(pastel.stretching, 6, true),
   },
 };
 

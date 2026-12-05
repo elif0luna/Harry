@@ -2,12 +2,17 @@ node_modules/
 dist/
 .superpowers/
 *.log
+*.zip
 
 # Third-party assets are downloaded by each user (see README) — not redistributed.
 assets/cats/*
-assets/sounds/*
 !assets/cats/.gitkeep
-!assets/sounds/.gitkeep
+!assets/cats/animation_config_12x9_32x32.json
 
 # Windows convenience launcher (contains a machine-specific path)
 Start DesktopCat.vbs
+
+#OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
