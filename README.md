@@ -18,7 +18,7 @@ Node.js 18+
 Git
 1. Clone and install dependencies
 ```bash
-git clone https://github.com/<your-username>/<your-repo>.git
+git clone https://github.com/elif0luna/deskcat.git
 cd deskcat
 npm install
 ```
