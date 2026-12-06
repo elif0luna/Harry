@@ -1,4 +1,4 @@
-# DeskCat
+# Harry
 
 A cute, free-roaming desktop pet cat for Windows (and macOS). It sits on your desktop, blinks, wanders around, chases your cursor, naps, and reacts when you click or drag it. Built with Electron as a transparent, always-on-top overlay that stays click-through everywhere except on the cat itself.
 
@@ -18,7 +18,7 @@ Node.js 18+
 Git
 1. Clone and install dependencies
 ```bash
-git clone https://github.com/elif0luna/deskcat.git
+git clone https://github.com/elif0luna/harry.git
 cd deskcat
 npm install
 ```
